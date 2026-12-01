@@ -1,0 +1,93 @@
+name: CI/CD
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Rollback: tag antiga a publicar (vazio = gerar nova)"
+        required: false
+        default: ""
+
+concurrency: ci-cd-${{ github.ref }}
+
+jobs:
+  test:
+    name: Testes
+    if: inputs.tag == ''
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm test
+
+  build:
+    name: Imagem
+    needs: test
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: meta
+        run: |
+          VERSAO=$(node -p "require('./package.json').version")
+          CURTO=${GITHUB_SHA::7}
+          echo "versao=$VERSAO" >> "$GITHUB_OUTPUT"
+          echo "commit=$CURTO" >> "$GITHUB_OUTPUT"
+          echo "tag=$VERSAO-$CURTO" >> "$GITHUB_OUTPUT"
+          echo "imagem=ghcr.io/${GITHUB_REPOSITORY,,}:$VERSAO-$CURTO" >> "$GITHUB_OUTPUT"
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: ${{ steps.meta.outputs.imagem }}
+          build-args: |
+            APP_VERSION=${{ steps.meta.outputs.versao }}
+            APP_COMMIT=${{ steps.meta.outputs.commit }}
+
+  deploy:
+    name: Publicar na VM
+    needs: build
+    if: >-
+      !cancelled() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' &&
+      (needs.build.result == 'success' || inputs.tag != '')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+    env:
+      TAG: ${{ inputs.tag || needs.build.outputs.tag }}
+      SSH_HOST: ${{ secrets.SSH_HOST }}
+      SSH_USER: ${{ secrets.SSH_USER }}
+      SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Preparar a chave SSH
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$SSH_PRIVATE_KEY" | tr -d '\r' > ~/.ssh/id_deploy
+          chmod 600 ~/.ssh/id_deploy
+          printf 'Host vm\n  HostName %s\n  User %s\n  IdentityFile ~/.ssh/id_deploy\n  StrictHostKeyChecking accept-new\n' "$SSH_HOST" "$SSH_USER" > ~/.ssh/config
+      - name: Publicar
+        run: |
+          [[ "$TAG" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "Tag inválida"; exit 1; }
+          IMAGEM="ghcr.io/${GITHUB_REPOSITORY,,}:$TAG"
+          scp docker-compose.yml vm:/opt/demo/
+          echo "$GH_TOKEN" | ssh vm "docker login ghcr.io -u '$GITHUB_ACTOR' --password-stdin"
+          ssh vm "cd /opt/demo && echo 'IMAGE=$IMAGEM' > .env && docker compose pull && docker compose up -d --wait; r=\$?; docker logout ghcr.io; exit \$r"
+          echo "Publicado: $TAG"

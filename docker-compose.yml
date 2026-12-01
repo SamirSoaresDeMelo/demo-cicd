@@ -1,0 +1,10 @@
+services:
+  app:
+    image: ${IMAGE:?defina IMAGE no arquivo .env}
+    restart: unless-stopped
+    ports:
+      - "80:3000"
+    logging:
+      options:
+        max-size: "10m"
+        max-file: "3"
