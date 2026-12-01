@@ -1,7 +1,7 @@
 const http = require("node:http");
 
 // Mude este texto na apresentação para mostrar o pipeline publicando.
-const TITULO = "Nimbus Cloud Solutions";
+const TITULO = "Nimbus Cloud Solutions · v2";
 
 const VERSAO = process.env.APP_VERSION || "local";
 const COMMIT = process.env.APP_COMMIT || "local";
